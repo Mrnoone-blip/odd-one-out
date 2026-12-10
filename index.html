@@ -161,7 +161,9 @@ function newRound() {
   S.grid = d.grid;
   const n = S.grid * S.grid;
   S.hue = Math.floor(rand(0, 360));
-  let kind = d.kinds[Math.floor(Math.random() * d.kinds.length)];
+  let pool = d.kinds;
+  if (S.fever) pool = pool.filter(k => k !== "hue"); // fever rainbow masks hue differences
+  let kind = pool[Math.floor(Math.random() * pool.length)];
   S.kind = kind;
   S.odd = Math.floor(Math.random() * n);
   const sign = Math.random() < 0.5 ? -1 : 1;
