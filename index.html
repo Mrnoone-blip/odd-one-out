@@ -108,18 +108,19 @@ function buzz(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch 
 /* ---------- adaptive difficulty ---------- */
 function diffFor(sk) {
   const grid = clamp(2 + Math.floor(sk * 6.5), 2, 8);
-  const hueGap = lerp(50, 10, Math.pow(sk, 1.25));
-  const gapAngle = lerp(120, 40, Math.pow(sk, 1.2));   // ring-gap rotation difference, degrees
-  const sizeRatio = lerp(0.72, 0.88, sk);
-  const phaseGap = lerp(Math.PI, 0.8, Math.pow(sk, 1.1)); // sync-phase offset, radians
-  const time = lerp(10.0, 3.0, Math.pow(sk, 0.8));
-  const kinds = ["hue"];
-  if (sk > 0.15) kinds.push("gap");
-  if (sk > 0.30) kinds.push("size");
-  if (sk > 0.45) kinds.push("shape");
-  if (sk > 0.58) kinds.push("sync");       // counter-rotation
-  if (sk > 0.74) kinds.push("syncphase");  // out-of-phase pulse - the hard one
-  return { grid, hueGap, gapAngle, sizeRatio, phaseGap, time, kinds };
+  const hueGap = lerp(50, 12, Math.pow(sk, 1.25));   // categorical color difference, never squinty
+  const sizeRatio = lerp(0.70, 0.85, sk);            // odd tile always visibly smaller
+  const phaseGap = lerp(Math.PI, 1.0, Math.pow(sk, 1.1)); // sync-phase offset, radians
+  const time = lerp(10.0, 2.8, Math.pow(sk, 0.8));
+  // Ladder: glanceable categories first; escalation via speed, grid, variety -
+  // never by shrinking the visible difference below perception.
+  const kinds = ["hue", "hue"];
+  if (sk > 0.10) kinds.push("shape", "shape");
+  if (sk > 0.20) kinds.push("filled");
+  if (sk > 0.32) kinds.push("size");
+  if (sk > 0.55) kinds.push("sync");       // counter-rotation: direction is categorical
+  if (sk > 0.75) kinds.push("syncphase");  // out-of-phase pulse
+  return { grid, hueGap, sizeRatio, phaseGap, time, kinds };
 }
 
 /* ---------- layout ---------- */
@@ -166,10 +167,9 @@ function newRound() {
   const sign = Math.random() < 0.5 ? -1 : 1;
   // shape family for the whole round
   const fams = ["ringgap", "ring", "tri", "quad", "hex"];
-  const fam = kind === "gap" ? "ringgap"
-    : (kind === "sync" || kind === "syncphase") ? (Math.random() < 0.6 ? "ringgap" : "hex")
+  const fam = (kind === "sync" || kind === "syncphase") ? (Math.random() < 0.6 ? "ringgap" : "hex")
     : fams[Math.floor(Math.random() * fams.length)];
-  const spinSpeed = (kind === "gap") ? 0.5 : rand(0.8, 1.4);
+  const spinSpeed = rand(0.8, 1.4);
   const nowS = performance.now() / 1000;
   S.tiles = [];
   for (let i = 0; i < n; i++) {
@@ -177,12 +177,13 @@ function newRound() {
     const t = {
       fam, hue: S.hue, scale: 1, gapRot: 0, spinDir: 1, spinSpeed,
       phase: 0, born: nowS + i * 0.018, polySides: fam === "tri" ? 3 : fam === "quad" ? 4 : 6,
-      wobble: (kind === "sync" || kind === "syncphase" || kind === "gap") ? 0 : rand(0, TAU),
+      wobble: (kind === "sync" || kind === "syncphase") ? 0 : rand(0, TAU),
+      filled: false,
     };
     if (isOdd) {
       if (kind === "hue") t.hue = (S.hue + sign * d.hueGap + 360) % 360;
-      else if (kind === "gap") t.gapRot = sign * d.gapAngle * Math.PI / 180;
       else if (kind === "size") t.scale = d.sizeRatio;
+      else if (kind === "filled") t.filled = true;
       else if (kind === "shape") {
         if (fam === "ring" || fam === "ringgap") { t.fam = "quad"; t.polySides = 4; }
         else { t.fam = "ring"; }
@@ -360,7 +361,7 @@ function drawTile(i, now) {
     sc *= 1 + 0.4 * Math.sin(ph * Math.PI);
   }
   const pulsing = (S.kind === "syncphase");
-  const amp = pulsing ? 0.14 : 0.035;
+  const amp = pulsing ? 0.22 : 0.035;
   sc *= 1 + amp * Math.sin(now * 3.1 + (pulsing ? t.phase : t.wobble * 0.2));
   if (sc <= 0.01) return;
   const r = c.cell * 0.30 * sc;
@@ -369,7 +370,16 @@ function drawTile(i, now) {
   let hue = t.hue;
   if (S.fever) hue = (hue + now * 120 + i * 6) % 360;
   const rot = t.spinDir * now * t.spinSpeed + t.gapRot + t.wobble;
-  if (t.fam === "ring") drawRing(c.x, c.y, r, hue, lw, glow);
+  if (t.filled) {
+    // solid glowing orb vs outlined shapes - categorical, glanceable
+    ctx.beginPath(); ctx.arc(c.x, c.y, r, 0, TAU);
+    ctx.fillStyle = neon(hue, 58, 0.9);
+    ctx.shadowColor = neon(hue, 60); ctx.shadowBlur = glow * 1.4;
+    ctx.fill(); ctx.shadowBlur = 0;
+    ctx.beginPath(); ctx.arc(c.x, c.y, r * 0.55, 0, TAU);
+    ctx.fillStyle = neon(hue, 85, 0.9); ctx.fill();
+  }
+  else if (t.fam === "ring") drawRing(c.x, c.y, r, hue, lw, glow);
   else if (t.fam === "ringgap") drawRingGap(c.x, c.y, r, rot, hue, lw, glow);
   else drawPoly(c.x, c.y, r, t.polySides, rot * 0.5, hue, lw, glow);
 }
@@ -538,6 +548,7 @@ function frame(nowMs) {
     if (S.screen === "play" && S.runRounds <= 3) {
       const hint = S.kind === "sync" ? "Tap the one spinning the wrong way"
         : S.kind === "syncphase" ? "Tap the one pulsing off-beat"
+        : S.kind === "filled" ? "Tap the solid one"
         : "Tap the one that's different";
       const hy = S.board.y - Math.max(18, S.h * 0.03);
       ctx.textAlign = "center"; ctx.textBaseline = "middle";
