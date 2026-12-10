@@ -42,6 +42,7 @@ const S = {
   shake: 0, flash: 0, flashCol: "255,255,255",
   shock: [], particles: [], popups: [], orbs: [],
   overT: 0, newBest: false, runRounds: 0, roundIdle: 0,
+  hitFreeze: 0, lastHit: -1,
   muted: false,
   board: { x: 0, y: 0, size: 0 },
   titleT: 0,
@@ -106,12 +107,12 @@ function buzz(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch 
 
 /* ---------- adaptive difficulty ---------- */
 function diffFor(sk) {
-  const grid = clamp(2 + Math.floor(sk * 8.5), 2, 10);
-  const hueGap = lerp(42, 6, Math.pow(sk, 1.25));
-  const gapAngle = lerp(120, 28, Math.pow(sk, 1.2));   // ring-gap rotation difference, degrees
-  const sizeRatio = lerp(0.74, 0.92, sk);
-  const phaseGap = lerp(Math.PI, 0.55, Math.pow(sk, 1.1)); // sync-phase offset, radians
-  const time = lerp(9.0, 2.3, Math.pow(sk, 0.9));
+  const grid = clamp(2 + Math.floor(sk * 6.5), 2, 8);
+  const hueGap = lerp(50, 10, Math.pow(sk, 1.25));
+  const gapAngle = lerp(120, 40, Math.pow(sk, 1.2));   // ring-gap rotation difference, degrees
+  const sizeRatio = lerp(0.72, 0.88, sk);
+  const phaseGap = lerp(Math.PI, 0.8, Math.pow(sk, 1.1)); // sync-phase offset, radians
+  const time = lerp(10.0, 3.0, Math.pow(sk, 0.8));
   const kinds = ["hue"];
   if (sk > 0.15) kinds.push("gap");
   if (sk > 0.30) kinds.push("size");
@@ -168,7 +169,7 @@ function newRound() {
   const fam = kind === "gap" ? "ringgap"
     : (kind === "sync" || kind === "syncphase") ? (Math.random() < 0.6 ? "ringgap" : "hex")
     : fams[Math.floor(Math.random() * fams.length)];
-  const spinSpeed = rand(0.8, 1.4);
+  const spinSpeed = (kind === "gap") ? 0.5 : rand(0.8, 1.4);
   const nowS = performance.now() / 1000;
   S.tiles = [];
   for (let i = 0; i < n; i++) {
@@ -176,7 +177,7 @@ function newRound() {
     const t = {
       fam, hue: S.hue, scale: 1, gapRot: 0, spinDir: 1, spinSpeed,
       phase: 0, born: nowS + i * 0.018, polySides: fam === "tri" ? 3 : fam === "quad" ? 4 : 6,
-      wobble: (kind === "sync" || kind === "syncphase") ? 0 : rand(0, TAU),
+      wobble: (kind === "sync" || kind === "syncphase" || kind === "gap") ? 0 : rand(0, TAU),
     };
     if (isOdd) {
       if (kind === "hue") t.hue = (S.hue + sign * d.hueGap + 360) % 360;
@@ -261,14 +262,19 @@ function hitOdd(i, px, py) {
   const mult = (1 + Math.min(S.combo - 1, 20) * 0.15) * (S.fever ? 2 : 1);
   const pts = Math.round((10 + S.grid * S.grid * 0.8) * mult * (1 + speedBonus));
   S.score += pts;
-  S.skill = clamp(S.skill + 0.035 + speedBonus * 0.02, 0, 1);
+  S.skill = clamp(S.skill + 0.028 + speedBonus * 0.015, 0, 1);
   const t = S.tiles[i];
   burst(px, py, t.hue, 18 + Math.min(S.combo, 14), 1 + S.combo * 0.03);
   popup(px, py - 12, "+" + pts, "#8affd2", 22 + Math.min(S.combo, 14));
   if (S.combo > 1) popup(px, py - 44, "x" + S.combo, "#ffd76b", 18);
+  if (S.combo === 4) popup(S.w / 2, S.h * 0.3, "NICE", "#7df9ff", 30);
+  if (S.combo === 12) popup(S.w / 2, S.h * 0.3, "INSANE", "#ff9df5", 34);
+  if (S.combo >= 16 && S.combo % 4 === 0) popup(S.w / 2, S.h * 0.3, "UNSTOPPABLE", "#ffd76b", 36);
   S.flash = 0.16; S.flashCol = "120,255,200";
+  S.shake = 0.18;
   sfx("hit"); buzz(12);
-  newRound();
+  // micro-beat: let the tapped tile pop before the next round deals
+  S.hitFreeze = 0.13; S.lastHit = i;
 }
 
 /* ---------- input ---------- */
@@ -277,6 +283,7 @@ function press(px, py) {
   if (S.screen === "title") { startRun(); return; }
   if (S.screen === "over") { if (S.overT > 0.6) startRun(); return; }
   if (px > S.w - 56 && py < 56) { S.muted = !S.muted; return; }
+  if (S.hitFreeze > 0) return;
   for (let i = 0; i < S.tiles.length; i++) {
     const c = tileCell(i);
     const half = c.cell / 2;
@@ -347,6 +354,11 @@ function drawTile(i, now) {
   const bornIn = clamp((now - t.born) * 5, 0, 1);
   const ease = 1 - Math.pow(1 - bornIn, 3);
   let sc = t.scale * ease;
+  // hit pop during the freeze beat
+  if (i === S.lastHit && S.hitFreeze > 0) {
+    const ph = 1 - S.hitFreeze / 0.13;
+    sc *= 1 + 0.4 * Math.sin(ph * Math.PI);
+  }
   const pulsing = (S.kind === "syncphase");
   const amp = pulsing ? 0.14 : 0.035;
   sc *= 1 + amp * Math.sin(now * 3.1 + (pulsing ? t.phase : t.wobble * 0.2));
@@ -480,8 +492,13 @@ function frame(nowMs) {
   last = nowMs;
 
   if (S.screen === "play") {
-    S.roundT -= dt;
-    S.roundIdle += dt;
+    if (S.hitFreeze > 0) {
+      S.hitFreeze -= dt;
+      if (S.hitFreeze <= 0) { S.hitFreeze = 0; newRound(); }
+    } else {
+      S.roundT -= dt;
+      S.roundIdle += dt;
+    }
     const secLeft = Math.ceil(S.roundT);
     if (S.roundT <= 3.05 && secLeft < S.lastTickSec) { S.lastTickSec = secLeft; sfx("tick"); }
     if (S.roundT <= 0) strike("TOO SLOW", S.w / 2, S.h * 0.35);
