@@ -3,12 +3,12 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-<meta name="theme-color" content="#0b0f1e">
+<meta name="theme-color" content="#05060f">
 <title>Odd One Out</title>
 <style>
   html, body {
     margin: 0; padding: 0; width: 100%; height: 100%;
-    overflow: hidden; background: #0b0f1e;
+    overflow: hidden; background: #05060f;
     touch-action: none; overscroll-behavior: none;
     -webkit-user-select: none; user-select: none;
     -webkit-tap-highlight-color: transparent;
@@ -21,8 +21,10 @@
 <script>
 "use strict";
 /* ============================================================
-   ODD ONE OUT — endless hyper-casual puzzle
-   Single file, zero assets, zero network. Canvas + WebAudio.
+   ODD ONE OUT - a SticksXStacks game
+   Endless neon puzzle. One file, zero assets, zero network.
+   Signature: SYNC ROUNDS - shapes spin/pulse in perfect sync,
+   one breaks the pattern. Find it.
    ============================================================ */
 
 const canvas = document.getElementById("game");
@@ -32,24 +34,27 @@ const ctx = canvas.getContext("2d");
 const S = {
   screen: "title",           // title | play | over
   dpr: 1, w: 0, h: 0,
-  score: 0, best: 0, combo: 0, bestCombo: 0, strikes: 0,
-  skill: 0.0,                // 0..1 adaptive difficulty
-  grid: 2, tiles: [], odd: -1, baseHue: 0, diff: null,
-  roundT: 0, roundDur: 6,    // seconds left / total for this round
-  shake: 0, flash: 0, flashCol: "#fff",
-  particles: [], popups: [], orbs: [],
-  overT: 0, newBest: false,
-  muted: false, lastGain: 0,
+  score: 0, shownScore: 0, best: 0, combo: 0, bestCombo: 0, strikes: 0,
+  skill: 0,
+  fever: false, feverT: 0,
+  grid: 2, tiles: [], odd: -1, hue: 0, kind: "hue",
+  roundT: 0, roundDur: 6, lastTickSec: 99,
+  shake: 0, flash: 0, flashCol: "255,255,255",
+  shock: [], particles: [], popups: [], orbs: [],
+  overT: 0, newBest: false, runRounds: 0,
+  muted: false,
   board: { x: 0, y: 0, size: 0 },
+  titleT: 0,
 };
 try { S.best = parseInt(localStorage.getItem("ooo_best") || "0", 10) || 0; } catch (e) {}
 
 /* ---------- helpers ---------- */
 const lerp = (a, b, t) => a + (b - a) * t;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const easeOutBack = t => { const c = 1.70158; const u = t - 1; return 1 + (c + 1) * u * u * u + c * u * u; };
 const rand = (a, b) => a + Math.random() * (b - a);
+const TAU = Math.PI * 2;
 const FONT = '"Avenir Next","Segoe UI",ui-rounded,system-ui,-apple-system,sans-serif';
+const neon = (h, l, a) => "hsla(" + h + ",100%," + (l || 62) + "%," + (a == null ? 1 : a) + ")";
 
 /* ---------- audio: fully synthesized ---------- */
 let AC = null, master = null;
@@ -67,51 +72,53 @@ function tone(f, t0, dur, type, vol, slide) {
   if (!AC || S.muted) return;
   const o = AC.createOscillator(), g = AC.createGain();
   o.type = type || "sine"; o.frequency.setValueAtTime(f, t0);
-  if (slide) o.frequency.exponentialRampToValueAtTime(slide, t0 + dur);
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, slide), t0 + dur);
   g.gain.setValueAtTime(0, t0);
   g.gain.linearRampToValueAtTime(vol || 1, t0 + 0.012);
   g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
   o.connect(g); g.connect(master);
   o.start(t0); o.stop(t0 + dur + 0.05);
 }
-const PENTA = [0, 3, 5, 7, 10, 12, 15, 17, 19, 22, 24];
+const PENTA = [0, 3, 5, 7, 10, 12, 15, 17, 19, 22, 24, 27, 29, 31];
 function sfx(name) {
   if (!audio() || S.muted) return;
   const t = AC.currentTime;
   if (name === "hit") {
     const step = PENTA[Math.min(S.combo, PENTA.length - 1)];
-    const f = 440 * Math.pow(2, step / 12);
+    const f = (S.fever ? 523 : 440) * Math.pow(2, step / 12);
     tone(f, t, 0.16, "sine", 0.9);
     tone(f * 2, t, 0.10, "triangle", 0.35);
+    if (S.fever) tone(f * 1.5, t + 0.03, 0.12, "sine", 0.3);
+  } else if (name === "fever") {
+    [523, 659, 784, 1046, 1318, 1568].forEach((f, i) => tone(f, t + i * 0.055, 0.22, "triangle", 0.55));
   } else if (name === "miss") {
     tone(150, t, 0.22, "square", 0.5, 70);
   } else if (name === "over") {
     tone(520, t, 0.5, "sawtooth", 0.4, 130);
     tone(260, t + 0.05, 0.6, "triangle", 0.4, 80);
   } else if (name === "start") {
-    [523, 659, 784, 1046].forEach((f, i) => tone(f, t + i * 0.07, 0.14, "triangle", 0.5));
+    [392, 523, 659, 784].forEach((f, i) => tone(f, t + i * 0.07, 0.16, "triangle", 0.5));
   } else if (name === "tick") {
-    tone(880, t, 0.05, "sine", 0.25);
+    tone(880, t, 0.05, "sine", 0.22);
   }
 }
 function buzz(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) {} }
 
 /* ---------- adaptive difficulty ---------- */
-// skill drives: grid size, difference subtlety, time pressure.
 function diffFor(sk) {
   const grid = clamp(2 + Math.floor(sk * 8.5), 2, 10);
-  const hueGap = lerp(40, 5.5, Math.pow(sk, 1.25));   // degrees of hue shift
-  const lightGap = lerp(0.30, 0.07, Math.pow(sk, 1.2)); // lightness delta
-  const sizeRatio = lerp(0.78, 0.93, sk);              // odd tile scale
+  const hueGap = lerp(42, 6, Math.pow(sk, 1.25));
+  const gapAngle = lerp(120, 28, Math.pow(sk, 1.2));   // ring-gap rotation difference, degrees
+  const sizeRatio = lerp(0.74, 0.92, sk);
+  const phaseGap = lerp(Math.PI, 0.55, Math.pow(sk, 1.1)); // sync-phase offset, radians
   const time = lerp(9.0, 2.3, Math.pow(sk, 0.9));
-  // unlock difference channels as skill grows
   const kinds = ["hue"];
-  if (sk > 0.18) kinds.push("light");
-  if (sk > 0.34) kinds.push("size");
-  if (sk > 0.52) kinds.push("shape");
-  if (sk > 0.70) kinds.push("notch");
-  if (sk > 0.84) kinds.push("phase");
-  return { grid, hueGap, lightGap, sizeRatio, time, kinds };
+  if (sk > 0.15) kinds.push("gap");
+  if (sk > 0.30) kinds.push("size");
+  if (sk > 0.45) kinds.push("shape");
+  if (sk > 0.58) kinds.push("sync");       // counter-rotation
+  if (sk > 0.74) kinds.push("syncphase");  // out-of-phase pulse - the hard one
+  return { grid, hueGap, gapAngle, sizeRatio, phaseGap, time, kinds };
 }
 
 /* ---------- layout ---------- */
@@ -124,8 +131,8 @@ function resize() {
   layoutBoard();
 }
 function layoutBoard() {
-  const hudH = Math.max(64, S.h * 0.11);
-  const margin = Math.min(S.w, S.h) * 0.045;
+  const hudH = Math.max(66, S.h * 0.115);
+  const margin = Math.min(S.w, S.h) * 0.05;
   const availW = S.w - margin * 2;
   const availH = S.h - hudH - margin * 2;
   const size = Math.min(availW, availH);
@@ -136,12 +143,12 @@ function layoutBoard() {
 window.addEventListener("resize", resize);
 window.addEventListener("orientationchange", resize);
 
-/* ---------- background orbs ---------- */
+/* ---------- ambience ---------- */
 function seedOrbs() {
   S.orbs = [];
-  for (let i = 0; i < 14; i++) S.orbs.push({
-    x: Math.random(), y: Math.random(), r: rand(40, 160),
-    hue: rand(200, 320), sp: rand(0.004, 0.016), ph: rand(0, 6.28), a: rand(0.05, 0.12),
+  for (let i = 0; i < 12; i++) S.orbs.push({
+    x: Math.random(), y: Math.random(), r: rand(50, 180),
+    hueOff: rand(-40, 40), sp: rand(0.004, 0.014), ph: rand(0, TAU), a: rand(0.04, 0.09),
   });
 }
 seedOrbs();
@@ -149,81 +156,83 @@ seedOrbs();
 /* ---------- round generation ---------- */
 function newRound() {
   const d = diffFor(S.skill);
-  S.diff = d;
-  if (d.grid !== S.grid) S.grid = d.grid;
+  S.grid = d.grid;
   const n = S.grid * S.grid;
-  S.baseHue = Math.floor(rand(0, 360));
-  const kind = d.kinds[Math.floor(Math.random() * d.kinds.length)];
+  S.hue = Math.floor(rand(0, 360));
+  let kind = d.kinds[Math.floor(Math.random() * d.kinds.length)];
+  S.kind = kind;
   S.odd = Math.floor(Math.random() * n);
-  const baseL = 0.56, baseS = 0.72;
   const sign = Math.random() < 0.5 ? -1 : 1;
+  // shape family for the whole round
+  const fams = ["ringgap", "ring", "tri", "quad", "hex"];
+  const fam = kind === "gap" ? "ringgap"
+    : (kind === "sync" || kind === "syncphase") ? (Math.random() < 0.6 ? "ringgap" : "hex")
+    : fams[Math.floor(Math.random() * fams.length)];
+  const spinSpeed = rand(0.8, 1.4);
+  const nowS = performance.now() / 1000;
   S.tiles = [];
   for (let i = 0; i < n; i++) {
     const isOdd = i === S.odd;
-    let hue = S.baseHue, light = baseL, shape = "squircle", scale = 1, notch = 0, phase = 0;
+    const t = {
+      fam, hue: S.hue, scale: 1, gapRot: 0, spinDir: 1, spinSpeed,
+      phase: 0, born: nowS + i * 0.018, polySides: fam === "tri" ? 3 : fam === "quad" ? 4 : 6,
+      wobble: rand(0, TAU),
+    };
     if (isOdd) {
-      if (kind === "hue") hue = (S.baseHue + sign * d.hueGap + 360) % 360;
-      else if (kind === "light") light = clamp(baseL + sign * d.lightGap, 0.3, 0.85);
-      else if (kind === "size") scale = d.sizeRatio;
-      else if (kind === "shape") shape = "circle";
-      else if (kind === "notch") notch = 1;
-      else if (kind === "phase") phase = Math.PI;
+      if (kind === "hue") t.hue = (S.hue + sign * d.hueGap + 360) % 360;
+      else if (kind === "gap") t.gapRot = sign * d.gapAngle * Math.PI / 180;
+      else if (kind === "size") t.scale = d.sizeRatio;
+      else if (kind === "shape") {
+        if (fam === "ring" || fam === "ringgap") { t.fam = "quad"; t.polySides = 4; }
+        else { t.fam = "ring"; }
+      }
+      else if (kind === "sync") t.spinDir = -1;
+      else if (kind === "syncphase") t.phase = d.phaseGap;
     }
-    S.tiles.push({ hue, light, sat: baseS, shape, scale, notch, phase, born: 0, pop: 0, wobble: rand(0, 6.28) });
+    S.tiles.push(t);
   }
-  S.kind = kind;
-  S.roundDur = d.time;
-  S.roundT = d.time;
-  S.lastTickSec = Math.ceil(d.time);
+  S.roundDur = d.time + (kind === "sync" || kind === "syncphase" ? 1.6 : 0);
+  S.roundT = S.roundDur;
+  S.lastTickSec = Math.ceil(S.roundDur);
+  S.runRounds++;
 }
 
 /* ---------- FX ---------- */
 function burst(x, y, hue, n, power) {
   for (let i = 0; i < (n || 16); i++) {
-    const a = rand(0, 6.28), sp = rand(60, 320) * (power || 1);
+    const a = rand(0, TAU), sp = rand(70, 340) * (power || 1);
     S.particles.push({
-      x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 60,
-      life: 1, decay: rand(1.6, 3.2), r: rand(2, 6),
-      hue: hue + rand(-20, 20),
+      x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 40,
+      life: 1, decay: rand(1.6, 3.0), r: rand(1.5, 4.5),
+      hue: hue + rand(-24, 24),
     });
   }
+  S.shock.push({ x, y, r: 6, vr: 620, life: 1, hue });
 }
 function popup(x, y, text, col, size) {
   S.popups.push({ x, y, text, col: col || "#fff", life: 1, size: size || 22 });
 }
 
 /* ---------- tile geometry ---------- */
-function tileRect(i) {
-  const gap = Math.max(4, S.board.size * 0.018);
+function tileCell(i) {
+  const gap = Math.max(6, S.board.size * 0.02);
   const cell = (S.board.size - gap * (S.grid - 1)) / S.grid;
   const col = i % S.grid, row = Math.floor(i / S.grid);
-  return {
-    x: S.board.x + col * (cell + gap),
-    y: S.board.y + row * (cell + gap),
-    s: cell, cx: 0, cy: 0,
-  };
-}
-function roundRect(x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
+  return { x: S.board.x + col * (cell + gap) + cell / 2, y: S.board.y + row * (cell + gap) + cell / 2, cell };
 }
 
 /* ---------- game flow ---------- */
 function startRun() {
-  S.score = 0; S.combo = 0; S.bestCombo = 0; S.strikes = 0;
-  S.skill = 0; S.grid = 2; S.newBest = false;
-  S.particles = []; S.popups = [];
+  S.score = 0; S.shownScore = 0; S.combo = 0; S.bestCombo = 0; S.strikes = 0;
+  S.skill = 0; S.newBest = false; S.runRounds = 0;
+  S.fever = false; S.feverT = 0;
+  S.particles = []; S.popups = []; S.shock = [];
   S.screen = "play";
   newRound();
   sfx("start");
 }
 function gameOver() {
-  S.screen = "over"; S.overT = 0;
+  S.screen = "over"; S.overT = 0; S.fever = false;
   if (S.score > S.best) { S.best = S.score; S.newBest = true;
     try { localStorage.setItem("ooo_best", String(S.best)); } catch (e) {} }
   sfx("over"); buzz([40, 60, 40]);
@@ -231,27 +240,32 @@ function gameOver() {
 }
 function strike(msg, x, y) {
   S.strikes++;
-  S.combo = 0;
+  S.combo = 0; S.fever = false;
   S.skill = clamp(S.skill - 0.09, 0, 1);
   S.shake = 1; S.flash = 0.7; S.flashCol = "255,70,90";
-  popup(x || S.w / 2, y || S.h * 0.4, msg, "#ff6b81", 24);
+  popup(x || S.w / 2, y || S.h * 0.4, msg, "#ff5d7e", 24);
   sfx("miss"); buzz(60);
   if (S.strikes >= 3) gameOver();
   else newRound();
 }
 function hitOdd(i, px, py) {
-  const speedBonus = clamp(S.roundT / S.roundDur, 0, 1);   // faster = more
+  const speedBonus = clamp(S.roundT / S.roundDur, 0, 1);
   S.combo++;
   S.bestCombo = Math.max(S.bestCombo, S.combo);
-  const mult = 1 + Math.min(S.combo - 1, 20) * 0.15;
+  if (S.combo >= 8 && !S.fever) {
+    S.fever = true; S.feverT = 0;
+    popup(S.w / 2, S.h * 0.3, "NEON FEVER", "#7df9ff", 40);
+    sfx("fever"); buzz([20, 30, 20, 30, 60]);
+  }
+  const mult = (1 + Math.min(S.combo - 1, 20) * 0.15) * (S.fever ? 2 : 1);
   const pts = Math.round((10 + S.grid * S.grid * 0.8) * mult * (1 + speedBonus));
   S.score += pts;
   S.skill = clamp(S.skill + 0.035 + speedBonus * 0.02, 0, 1);
   const t = S.tiles[i];
-  burst(px, py, t.hue, 18 + Math.min(S.combo, 12), 1 + S.combo * 0.03);
-  popup(px, py - 10, "+" + pts, "#9df0c0", 22 + Math.min(S.combo, 12));
-  if (S.combo > 1) popup(px, py - 40, "x" + S.combo, "#ffd76b", 18);
-  S.flash = 0.18; S.flashCol = "120,255,190";
+  burst(px, py, t.hue, 18 + Math.min(S.combo, 14), 1 + S.combo * 0.03);
+  popup(px, py - 12, "+" + pts, "#8affd2", 22 + Math.min(S.combo, 14));
+  if (S.combo > 1) popup(px, py - 44, "x" + S.combo, "#ffd76b", 18);
+  S.flash = 0.16; S.flashCol = "120,255,200";
   sfx("hit"); buzz(12);
   newRound();
 }
@@ -261,11 +275,11 @@ function press(px, py) {
   audio();
   if (S.screen === "title") { startRun(); return; }
   if (S.screen === "over") { if (S.overT > 0.6) startRun(); return; }
-  // mute corner (small, unobtrusive)
-  if (px > S.w - 54 && py < 54) { S.muted = !S.muted; return; }
+  if (px > S.w - 56 && py < 56) { S.muted = !S.muted; return; }
   for (let i = 0; i < S.tiles.length; i++) {
-    const r = tileRect(i);
-    if (px >= r.x && px <= r.x + r.s && py >= r.y && py <= r.y + r.s) {
+    const c = tileCell(i);
+    const half = c.cell / 2;
+    if (Math.abs(px - c.x) <= half && Math.abs(py - c.y) <= half) {
       if (i === S.odd) hitOdd(i, px, py);
       else strike("MISS", px, py);
       return;
@@ -277,123 +291,183 @@ window.addEventListener("keydown", e => {
   if (e.key === " " || e.key === "Enter") press(S.w / 2, S.h / 2);
   if (e.key === "m") S.muted = !S.muted;
 });
-document.addEventListener("visibilitychange", () => { /* rAF naturally pauses; keep it simple */ });
 
-/* ---------- drawing ---------- */
-function drawBG(t) {
-  const g = ctx.createLinearGradient(0, 0, 0, S.h);
-  g.addColorStop(0, "#101731"); g.addColorStop(0.55, "#0b0f1e"); g.addColorStop(1, "#131022");
-  ctx.fillStyle = g; ctx.fillRect(0, 0, S.w, S.h);
-  for (const o of S.orbs) {
-    const x = (o.x + Math.sin(t * o.sp + o.ph) * 0.03) * S.w;
-    const y = (o.y + Math.cos(t * o.sp * 1.3 + o.ph) * 0.03) * S.h;
-    const rg = ctx.createRadialGradient(x, y, 0, x, y, o.r);
-    rg.addColorStop(0, "hsla(" + o.hue + ",70%,60%," + o.a + ")");
-    rg.addColorStop(1, "hsla(" + o.hue + ",70%,60%,0)");
-    ctx.fillStyle = rg;
-    ctx.beginPath(); ctx.arc(x, y, o.r, 0, 6.29); ctx.fill();
-  }
+/* ---------- neon shape drawing ---------- */
+function neonStroke(hue, width, glow) {
+  ctx.strokeStyle = neon(hue, 62);
+  ctx.lineWidth = width;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.shadowColor = neon(hue, 60, 0.9);
+  ctx.shadowBlur = glow;
+  ctx.stroke();
+  // bright core
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = neon(hue, 88);
+  ctx.lineWidth = Math.max(1.2, width * 0.38);
+  ctx.stroke();
 }
-function drawTile(i, t, now) {
-  const r = tileRect(i);
-  const tile = S.tiles[i];
-  let sc = tile.scale;
-  sc *= 1 + 0.022 * Math.sin(now * 2.1 + tile.wobble + tile.phase); // breathing / phase-odd
-  if (tile.pop > 0) sc *= 1 + 0.18 * easeOutBack(1 - tile.pop);
-  const s = r.s * sc;
-  const cx = r.x + r.s / 2, cy = r.y + r.s / 2;
-  const x = cx - s / 2, y = cy - s / 2;
-  const rr = tile.shape === "circle" ? s / 2 : Math.max(6, s * 0.22);
-
-  ctx.save();
-  ctx.shadowColor = "hsla(" + tile.hue + ",80%,60%,0.55)";
-  ctx.shadowBlur = s * 0.16;
-  ctx.shadowOffsetY = s * 0.05;
-
-  const g = ctx.createLinearGradient(x, y, x, y + s);
-  g.addColorStop(0, "hsl(" + tile.hue + "," + (tile.sat * 100) + "%," + ((tile.light + 0.10) * 100) + "%)");
-  g.addColorStop(0.5, "hsl(" + tile.hue + "," + (tile.sat * 100) + "%," + (tile.light * 100) + "%)");
-  g.addColorStop(1, "hsl(" + tile.hue + "," + (tile.sat * 100) + "%," + ((tile.light - 0.12) * 100) + "%)");
-  roundRect(x, y, s, s, rr);
-  ctx.fillStyle = g; ctx.fill();
-  ctx.shadowColor = "transparent";
-
-  // glossy top highlight
-  ctx.globalAlpha = 0.28;
-  roundRect(x + s * 0.08, y + s * 0.06, s * 0.84, s * 0.36, rr * 0.8);
-  const hg = ctx.createLinearGradient(x, y, x, y + s * 0.42);
-  hg.addColorStop(0, "rgba(255,255,255,0.5)"); hg.addColorStop(1, "rgba(255,255,255,0)");
-  ctx.fillStyle = hg; ctx.fill();
-  ctx.globalAlpha = 1;
-
-  // notch mark: odd tile's inner mark rotated 90°
-  const ns = s * 0.30;
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.rotate((tile.notch ? 90 : 0) * Math.PI / 180 + Math.PI / 4);
-  ctx.globalAlpha = 0.85;
-  ctx.fillStyle = "rgba(255,255,255,0.85)";
-  roundRect(-ns * 0.14, -ns / 2, ns * 0.28, ns, ns * 0.14);
+function drawPoly(cx, cy, r, sides, rot, hue, lw, glow) {
+  ctx.beginPath();
+  for (let k = 0; k < sides; k++) {
+    const a = rot + k * TAU / sides - Math.PI / 2;
+    const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
+    if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fillStyle = neon(hue, 60, 0.07);
   ctx.fill();
-  ctx.restore();
-  ctx.restore();
+  neonStroke(hue, lw, glow);
+}
+function drawRingGap(cx, cy, r, rot, hue, lw, glow) {
+  const gapHalf = 0.5; // radians
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, rot + gapHalf, rot + TAU - gapHalf);
+  ctx.fillStyle = neon(hue, 60, 0.05);
+  neonStroke(hue, lw, glow);
+  // gap marker dots
+  ctx.beginPath();
+  ctx.arc(cx + Math.cos(rot) * r, cy + Math.sin(rot) * r, lw * 0.7, 0, TAU);
+  ctx.fillStyle = neon(hue, 85);
+  ctx.shadowColor = neon(hue, 60); ctx.shadowBlur = glow * 0.7;
+  ctx.fill(); ctx.shadowBlur = 0;
+}
+function drawRing(cx, cy, r, hue, lw, glow) {
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, TAU);
+  ctx.fillStyle = neon(hue, 60, 0.06);
+  ctx.fill();
+  neonStroke(hue, lw, glow);
+}
+function drawTile(i, now) {
+  const t = S.tiles[i];
+  const c = tileCell(i);
+  // entrance stagger
+  const bornIn = clamp((now - t.born) * 5, 0, 1);
+  const ease = 1 - Math.pow(1 - bornIn, 3);
+  let sc = t.scale * ease;
+  const pulsing = (S.kind === "syncphase");
+  const amp = pulsing ? 0.14 : 0.035;
+  sc *= 1 + amp * Math.sin(now * 3.1 + (pulsing ? t.phase : t.wobble * 0.2));
+  if (sc <= 0.01) return;
+  const r = c.cell * 0.30 * sc;
+  const lw = Math.max(2, c.cell * 0.045);
+  const glow = c.cell * (S.fever ? 0.30 : 0.18);
+  let hue = t.hue;
+  if (S.fever) hue = (hue + now * 120 + i * 6) % 360;
+  const rot = t.spinDir * now * t.spinSpeed + t.gapRot + t.wobble;
+  if (t.fam === "ring") drawRing(c.x, c.y, r, hue, lw, glow);
+  else if (t.fam === "ringgap") drawRingGap(c.x, c.y, r, rot, hue, lw, glow);
+  else drawPoly(c.x, c.y, r, t.polySides, rot * 0.5, hue, lw, glow);
+}
+
+/* ---------- background & HUD ---------- */
+function drawBG(now) {
+  const g = ctx.createLinearGradient(0, 0, 0, S.h);
+  g.addColorStop(0, "#070a18"); g.addColorStop(0.6, "#05060f"); g.addColorStop(1, "#0a0616");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, S.w, S.h);
+  // faint perspective grid
+  ctx.strokeStyle = neon(S.hue, 55, 0.05);
+  ctx.lineWidth = 1;
+  const gs = Math.max(48, Math.min(S.w, S.h) / 12);
+  ctx.beginPath();
+  for (let x = (now * 8) % gs; x < S.w; x += gs) { ctx.moveTo(x, 0); ctx.lineTo(x, S.h); }
+  for (let y = 0; y < S.h; y += gs) { ctx.moveTo(0, y); ctx.lineTo(S.w, y); }
+  ctx.stroke();
+  for (const o of S.orbs) {
+    const x = (o.x + Math.sin(now * o.sp + o.ph) * 0.03) * S.w;
+    const y = (o.y + Math.cos(now * o.sp * 1.3 + o.ph) * 0.03) * S.h;
+    const hue = (S.hue + o.hueOff + (S.fever ? now * 90 : 0)) % 360;
+    const rg = ctx.createRadialGradient(x, y, 0, x, y, o.r);
+    rg.addColorStop(0, neon(hue, 58, o.a * (S.fever ? 1.8 : 1)));
+    rg.addColorStop(1, neon(hue, 58, 0));
+    ctx.fillStyle = rg;
+    ctx.beginPath(); ctx.arc(x, y, o.r, 0, TAU); ctx.fill();
+  }
+  // vignette
+  const v = ctx.createRadialGradient(S.w / 2, S.h / 2, Math.min(S.w, S.h) * 0.4, S.w / 2, S.h / 2, Math.max(S.w, S.h) * 0.75);
+  v.addColorStop(0, "rgba(0,0,0,0)"); v.addColorStop(1, "rgba(0,0,0,0.42)");
+  ctx.fillStyle = v; ctx.fillRect(0, 0, S.w, S.h);
 }
 function drawHUD(now) {
   const pad = 18;
   const big = Math.max(30, Math.min(46, S.h * 0.055));
   ctx.textBaseline = "middle";
-  // score
+  // score (ticker)
+  S.shownScore += (S.score - S.shownScore) * 0.2;
+  if (Math.abs(S.score - S.shownScore) < 1) S.shownScore = S.score;
   ctx.textAlign = "left";
   ctx.font = "800 " + big + "px " + FONT;
   ctx.fillStyle = "#fff";
-  ctx.fillText(String(S.score), pad, pad + big * 0.4);
-  ctx.font = "600 " + big * 0.34 + "px " + FONT;
-  ctx.fillStyle = "rgba(255,255,255,0.45)";
-  ctx.fillText("BEST " + Math.max(S.best, S.score), pad + 2, pad + big * 0.4 + big * 0.62);
+  ctx.shadowColor = neon(S.hue, 60); ctx.shadowBlur = 14;
+  ctx.fillText(String(Math.round(S.shownScore)), pad, pad + big * 0.4);
+  ctx.shadowBlur = 0;
+  ctx.font = "600 " + big * 0.32 + "px " + FONT;
+  ctx.fillStyle = "rgba(255,255,255,0.4)";
+  ctx.fillText("BEST " + Math.max(S.best, S.score), pad + 2, pad + big * 0.4 + big * 0.6);
   // combo
   if (S.combo > 1) {
     ctx.textAlign = "center";
-    const pulse = 1 + 0.12 * Math.sin(now * 8);
-    ctx.font = "800 " + Math.round(big * 0.7 * pulse) + "px " + FONT;
-    ctx.fillStyle = "#ffd76b";
-    ctx.shadowColor = "rgba(255,180,40,0.8)"; ctx.shadowBlur = 18;
-    ctx.fillText("x" + S.combo, S.w / 2, pad + big * 0.45);
+    const pulse = 1 + 0.10 * Math.sin(now * 8);
+    ctx.font = "800 " + Math.round(big * 0.66 * pulse) + "px " + FONT;
+    const ch = S.fever ? (now * 160) % 360 : 45;
+    ctx.fillStyle = S.fever ? neon(ch, 65) : "#ffd76b";
+    ctx.shadowColor = S.fever ? neon(ch, 65) : "rgba(255,180,40,0.8)";
+    ctx.shadowBlur = 20;
+    ctx.fillText("x" + S.combo + (S.fever ? " FEVER" : ""), S.w / 2, pad + big * 0.45);
     ctx.shadowBlur = 0;
   }
-  // strikes
+  // strikes: neon orbs
   ctx.textAlign = "right";
   for (let i = 0; i < 3; i++) {
-    const cx = S.w - pad - 14 - i * 30, cy = pad + big * 0.4;
-    ctx.beginPath(); ctx.arc(cx, cy, 9, 0, 6.29);
-    if (i < 3 - S.strikes) { ctx.fillStyle = "#7ef0b2"; ctx.fill(); }
-    else { ctx.strokeStyle = "rgba(255,90,110,0.9)"; ctx.lineWidth = 2.5; ctx.stroke(); }
+    const cx = S.w - pad - 13 - i * 30, cy = pad + big * 0.4;
+    const alive = i < 3 - S.strikes;
+    ctx.beginPath(); ctx.arc(cx, cy, 8.5, 0, TAU);
+    if (alive) {
+      ctx.fillStyle = "#69f0ae";
+      ctx.shadowColor = "#69f0ae"; ctx.shadowBlur = 12; ctx.fill(); ctx.shadowBlur = 0;
+    } else {
+      ctx.strokeStyle = "rgba(255,93,126,0.9)"; ctx.lineWidth = 2.5;
+      ctx.shadowColor = "#ff5d7e"; ctx.shadowBlur = 8; ctx.stroke(); ctx.shadowBlur = 0;
+    }
   }
-  // mute icon
-  ctx.textAlign = "right"; ctx.font = "600 20px " + FONT;
-  ctx.fillStyle = "rgba(255,255,255,0.35)";
-  ctx.fillText(S.muted ? "MUTED" : "SOUND", S.w - pad, pad + big * 0.4 + big * 0.62);
-  // timer bar
+  ctx.font = "600 " + big * 0.3 + "px " + FONT;
+  ctx.fillStyle = "rgba(255,255,255,0.32)";
+  ctx.fillText(S.muted ? "MUTED" : "SOUND", S.w - pad, pad + big * 0.4 + big * 0.6);
+  // timer: neon line
   const frac = clamp(S.roundT / S.roundDur, 0, 1);
-  const bw = S.w - pad * 2, bh = 6, by = pad + big + 16;
-  ctx.fillStyle = "rgba(255,255,255,0.10)";
-  roundRect(pad, by, bw, bh, 3); ctx.fill();
-  const col = frac > 0.5 ? "#7ef0b2" : frac > 0.25 ? "#ffd76b" : "#ff6b81";
-  ctx.fillStyle = col;
-  roundRect(pad, by, bw * frac, bh, 3); ctx.fill();
+  const bw = S.w - pad * 2, bh = 5, by = pad + big + 16;
+  ctx.fillStyle = "rgba(255,255,255,0.08)";
+  ctx.fillRect(pad, by, bw, bh);
+  const th = frac > 0.5 ? 150 : frac > 0.25 ? 45 : 345;
+  ctx.fillStyle = neon(th, 62);
+  ctx.shadowColor = neon(th, 62); ctx.shadowBlur = 8;
+  ctx.fillRect(pad, by, bw * frac, bh);
+  ctx.shadowBlur = 0;
 }
 function drawCenterText(lines, t) {
   ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  let y = S.h * 0.40;
+  let y = S.h * 0.38;
   for (const L of lines) {
     ctx.font = L.font;
     const pulse = L.pulse ? 1 + 0.05 * Math.sin(t * 3) : 1;
     ctx.save();
     ctx.translate(S.w / 2, y); ctx.scale(pulse, pulse);
-    if (L.glow) { ctx.shadowColor = L.glow; ctx.shadowBlur = 26; }
+    if (L.glow) { ctx.shadowColor = L.glow; ctx.shadowBlur = 28; }
     ctx.fillStyle = L.col || "#fff";
     ctx.fillText(L.text, 0, 0);
     ctx.restore();
     y += L.dy || 46;
+  }
+}
+function drawTitleAmbient(now) {
+  // floating neon rings drifting - the channel's signature objects
+  for (let i = 0; i < 5; i++) {
+    const x = (0.15 + 0.18 * i + 0.03 * Math.sin(now * 0.4 + i * 2)) * S.w;
+    const y = (0.68 + 0.05 * Math.sin(now * 0.6 + i * 1.4)) * S.h;
+    const r = Math.min(S.w, S.h) * (0.03 + 0.012 * (i % 3));
+    const hue = (S.hue + i * 50 + now * 12) % 360;
+    drawRingGap(x, y, r, now * (0.4 + i * 0.13) * (i % 2 ? -1 : 1), hue, Math.max(2, r * 0.16), r * 0.9);
   }
 }
 
@@ -404,7 +478,6 @@ function frame(nowMs) {
   const dt = Math.min(0.05, (nowMs - last) / 1000);
   last = nowMs;
 
-  // update
   if (S.screen === "play") {
     S.roundT -= dt;
     const secLeft = Math.ceil(S.roundT);
@@ -412,68 +485,77 @@ function frame(nowMs) {
     if (S.roundT <= 0) strike("TOO SLOW", S.w / 2, S.h * 0.35);
   }
   if (S.screen === "over") S.overT += dt;
+  if (S.fever) S.feverT += dt;
   S.shake = Math.max(0, S.shake - dt * 3.2);
   S.flash = Math.max(0, S.flash - dt * 2.4);
   for (const p of S.particles) {
-    p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 700 * dt; p.life -= p.decay * dt;
+    p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 620 * dt; p.life -= p.decay * dt;
   }
   S.particles = S.particles.filter(p => p.life > 0);
+  for (const s of S.shock) { s.r += s.vr * dt; s.life -= 2.6 * dt; }
+  S.shock = S.shock.filter(s => s.life > 0);
   for (const p of S.popups) { p.y -= 46 * dt; p.life -= 1.4 * dt; }
   S.popups = S.popups.filter(p => p.life > 0);
-  for (const t of S.tiles) t.pop = Math.max(0, t.pop - dt * 4);
 
-  // render
   ctx.save();
   if (S.shake > 0) ctx.translate(rand(-1, 1) * S.shake * 9, rand(-1, 1) * S.shake * 9);
   drawBG(now);
 
   if (S.screen === "title") {
-    // demo grid behind title
+    S.titleT += dt;
+    S.hue = (now * 10) % 360;
+    drawTitleAmbient(now);
+    const titleSize = Math.min(60, S.w * 0.105);
     drawCenterText([
-      { text: "ODD ONE OUT", font: "900 " + Math.min(64, S.w * 0.11) + "px " + FONT, col: "#fff", glow: "rgba(120,160,255,0.8)", dy: Math.min(80, S.h * 0.1) },
-      { text: "Find the tile that doesn't belong.", font: "500 " + Math.min(20, S.w * 0.045) + "px " + FONT, col: "rgba(255,255,255,0.7)", dy: Math.min(40, S.h * 0.06) },
-      { text: "TAP TO PLAY", font: "800 " + Math.min(30, S.w * 0.07) + "px " + FONT, col: "#7ef0b2", glow: "rgba(80,255,170,0.7)", pulse: true },
+      { text: "ODD ONE OUT", font: "900 " + titleSize + "px " + FONT, col: "#fff", glow: neon(S.hue, 60), dy: titleSize * 1.25 },
+      { text: "A STICKSXSTACKS GAME", font: "700 " + Math.min(17, S.w * 0.036) + "px " + FONT, col: neon(S.hue, 70), glow: neon(S.hue, 60, 0.7), dy: Math.min(52, S.h * 0.075) },
+      { text: "One shape breaks the pattern. Find it.", font: "500 " + Math.min(19, S.w * 0.042) + "px " + FONT, col: "rgba(255,255,255,0.66)", dy: Math.min(46, S.h * 0.065) },
+      { text: "TAP TO PLAY", font: "800 " + Math.min(28, S.w * 0.065) + "px " + FONT, col: "#69f0ae", glow: "rgba(80,255,170,0.8)", pulse: true },
     ], now);
   } else {
-    for (let i = 0; i < S.tiles.length; i++) drawTile(i, S.tiles[i], now);
+    for (let i = 0; i < S.tiles.length; i++) drawTile(i, now);
     drawHUD(now);
     if (S.screen === "over") {
-      ctx.fillStyle = "rgba(8,10,20," + Math.min(0.72, S.overT * 2) + ")";
+      ctx.fillStyle = "rgba(4,5,14," + Math.min(0.78, S.overT * 2) + ")";
       ctx.fillRect(-20, -20, S.w + 40, S.h + 40);
       const lines = [
-        { text: "GAME OVER", font: "900 " + Math.min(56, S.w * 0.1) + "px " + FONT, col: "#ff6b81", glow: "rgba(255,60,90,0.7)", dy: Math.min(70, S.h * 0.09) },
-        { text: "SCORE  " + S.score, font: "800 " + Math.min(38, S.w * 0.075) + "px " + FONT, col: "#fff", dy: Math.min(52, S.h * 0.07) },
-        { text: "BEST COMBO  x" + S.bestCombo, font: "600 " + Math.min(22, S.w * 0.05) + "px " + FONT, col: "rgba(255,255,255,0.65)", dy: Math.min(36, S.h * 0.05) },
+        { text: "GAME OVER", font: "900 " + Math.min(52, S.w * 0.095) + "px " + FONT, col: "#ff5d7e", glow: "rgba(255,60,90,0.8)", dy: Math.min(64, S.h * 0.085) },
+        { text: "SCORE  " + S.score, font: "800 " + Math.min(38, S.w * 0.075) + "px " + FONT, col: "#fff", glow: neon(S.hue, 60, 0.6), dy: Math.min(50, S.h * 0.065) },
+        { text: "ROUNDS " + S.runRounds + "   BEST COMBO x" + S.bestCombo, font: "600 " + Math.min(20, S.w * 0.046) + "px " + FONT, col: "rgba(255,255,255,0.6)", dy: Math.min(34, S.h * 0.048) },
       ];
-      if (S.newBest) lines.push({ text: "NEW BEST!", font: "800 " + Math.min(26, S.w * 0.06) + "px " + FONT, col: "#ffd76b", glow: "rgba(255,200,60,0.8)", pulse: true, dy: Math.min(40, S.h * 0.055) });
-      lines.push({ text: S.overT > 0.6 ? "TAP TO PLAY AGAIN" : " ", font: "800 " + Math.min(26, S.w * 0.06) + "px " + FONT, col: "#7ef0b2", pulse: true });
+      if (S.newBest) lines.push({ text: "NEW BEST!", font: "800 " + Math.min(26, S.w * 0.06) + "px " + FONT, col: "#ffd76b", glow: "rgba(255,200,60,0.9)", pulse: true, dy: Math.min(40, S.h * 0.055) });
+      lines.push({ text: S.overT > 0.6 ? "TAP TO PLAY AGAIN" : " ", font: "800 " + Math.min(25, S.w * 0.058) + "px " + FONT, col: "#69f0ae", glow: "rgba(80,255,170,0.7)", pulse: true });
       drawCenterText(lines, now);
     }
   }
 
-  // particles (additive)
+  // shockwaves + particles (additive)
   ctx.globalCompositeOperation = "lighter";
+  for (const s of S.shock) {
+    ctx.globalAlpha = Math.max(0, s.life) * 0.7;
+    ctx.strokeStyle = neon(s.hue, 65);
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, TAU); ctx.stroke();
+  }
   for (const p of S.particles) {
     ctx.globalAlpha = Math.max(0, p.life);
-    ctx.fillStyle = "hsl(" + p.hue + ",90%,65%)";
-    ctx.beginPath(); ctx.arc(p.x, p.y, p.r * p.life, 0, 6.29); ctx.fill();
+    ctx.fillStyle = neon(p.hue, 68);
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r * p.life, 0, TAU); ctx.fill();
   }
   ctx.globalCompositeOperation = "source-over";
   ctx.globalAlpha = 1;
-  // popups
   for (const p of S.popups) {
     ctx.globalAlpha = Math.max(0, Math.min(1, p.life * 1.5));
     ctx.font = "800 " + p.size + "px " + FONT;
     ctx.textAlign = "center"; ctx.textBaseline = "middle";
     ctx.fillStyle = p.col;
-    ctx.shadowColor = p.col; ctx.shadowBlur = 12;
+    ctx.shadowColor = p.col; ctx.shadowBlur = 16;
     ctx.fillText(p.text, p.x, p.y);
     ctx.shadowBlur = 0;
   }
   ctx.globalAlpha = 1;
-  // flash
   if (S.flash > 0) {
-    ctx.fillStyle = "rgba(" + S.flashCol + "," + (S.flash * 0.22) + ")";
+    ctx.fillStyle = "rgba(" + S.flashCol + "," + (S.flash * 0.2) + ")";
     ctx.fillRect(-20, -20, S.w + 40, S.h + 40);
   }
   ctx.restore();
@@ -482,7 +564,7 @@ function frame(nowMs) {
 resize();
 requestAnimationFrame(frame);
 
-// expose a tiny hook for automated checks (harmless, no network)
+// tiny hook for automated checks (no network)
 window.__ooo = S;
 </script>
 </body>
