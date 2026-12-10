@@ -41,7 +41,7 @@ const S = {
   roundT: 0, roundDur: 6, lastTickSec: 99,
   shake: 0, flash: 0, flashCol: "255,255,255",
   shock: [], particles: [], popups: [], orbs: [],
-  overT: 0, newBest: false, runRounds: 0,
+  overT: 0, newBest: false, runRounds: 0, roundIdle: 0,
   muted: false,
   board: { x: 0, y: 0, size: 0 },
   titleT: 0,
@@ -194,6 +194,7 @@ function newRound() {
   S.roundDur = d.time + (kind === "sync" || kind === "syncphase" ? 1.6 : 0);
   S.roundT = S.roundDur;
   S.lastTickSec = Math.ceil(S.roundDur);
+  S.roundIdle = 0;
   S.runRounds++;
 }
 
@@ -480,6 +481,7 @@ function frame(nowMs) {
 
   if (S.screen === "play") {
     S.roundT -= dt;
+    S.roundIdle += dt;
     const secLeft = Math.ceil(S.roundT);
     if (S.roundT <= 3.05 && secLeft < S.lastTickSec) { S.lastTickSec = secLeft; sfx("tick"); }
     if (S.roundT <= 0) strike("TOO SLOW", S.w / 2, S.h * 0.35);
@@ -509,12 +511,36 @@ function frame(nowMs) {
     drawCenterText([
       { text: "ODD ONE OUT", font: "900 " + titleSize + "px " + FONT, col: "#fff", glow: neon(S.hue, 60), dy: titleSize * 1.25 },
       { text: "A STICKSXSTACKS GAME", font: "700 " + Math.min(17, S.w * 0.036) + "px " + FONT, col: neon(S.hue, 70), glow: neon(S.hue, 60, 0.7), dy: Math.min(52, S.h * 0.075) },
-      { text: "One shape breaks the pattern. Find it.", font: "500 " + Math.min(19, S.w * 0.042) + "px " + FONT, col: "rgba(255,255,255,0.66)", dy: Math.min(46, S.h * 0.065) },
+      { text: "Tap the one that's different.", font: "500 " + Math.min(19, S.w * 0.042) + "px " + FONT, col: "rgba(255,255,255,0.66)", dy: Math.min(46, S.h * 0.065) },
       { text: "TAP TO PLAY", font: "800 " + Math.min(28, S.w * 0.065) + "px " + FONT, col: "#69f0ae", glow: "rgba(80,255,170,0.8)", pulse: true },
     ], now);
   } else {
     for (let i = 0; i < S.tiles.length; i++) drawTile(i, now);
     drawHUD(now);
+    // onboarding hint: first rounds of a run
+    if (S.screen === "play" && S.runRounds <= 3) {
+      const hint = S.kind === "sync" ? "Tap the one spinning the wrong way"
+        : S.kind === "syncphase" ? "Tap the one pulsing off-beat"
+        : "Tap the one that's different";
+      const hy = S.board.y - Math.max(18, S.h * 0.03);
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.font = "600 " + Math.min(19, S.w * 0.042) + "px " + FONT;
+      ctx.fillStyle = "rgba(255,255,255," + (0.55 + 0.25 * Math.sin(now * 4)) + ")";
+      ctx.shadowColor = neon(S.hue, 60); ctx.shadowBlur = 10;
+      ctx.fillText(hint, S.w / 2, hy);
+      ctx.shadowBlur = 0;
+      // idle pulse on the odd tile after 2s without a tap
+      if (S.roundIdle > 2) {
+        const c = tileCell(S.odd);
+        const pr = c.cell * (0.42 + 0.06 * Math.sin(now * 5));
+        ctx.globalAlpha = 0.5 + 0.3 * Math.sin(now * 5);
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 2.5;
+        ctx.shadowColor = "#fff"; ctx.shadowBlur = 14;
+        ctx.beginPath(); ctx.arc(c.x, c.y, pr, 0, TAU); ctx.stroke();
+        ctx.shadowBlur = 0; ctx.globalAlpha = 1;
+      }
+    }
     if (S.screen === "over") {
       ctx.fillStyle = "rgba(4,5,14," + Math.min(0.78, S.overT * 2) + ")";
       ctx.fillRect(-20, -20, S.w + 40, S.h + 40);
