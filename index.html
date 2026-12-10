@@ -103,7 +103,7 @@ function diffFor(sk) {
   const hueGap = lerp(40, 5.5, Math.pow(sk, 1.25));   // degrees of hue shift
   const lightGap = lerp(0.30, 0.07, Math.pow(sk, 1.2)); // lightness delta
   const sizeRatio = lerp(0.78, 0.93, sk);              // odd tile scale
-  const time = lerp(8.0, 2.3, Math.pow(sk, 0.9));
+  const time = lerp(9.0, 2.3, Math.pow(sk, 0.9));
   // unlock difference channels as skill grows
   const kinds = ["hue"];
   if (sk > 0.18) kinds.push("light");
@@ -246,7 +246,7 @@ function hitOdd(i, px, py) {
   const mult = 1 + Math.min(S.combo - 1, 20) * 0.15;
   const pts = Math.round((10 + S.grid * S.grid * 0.8) * mult * (1 + speedBonus));
   S.score += pts;
-  S.skill = clamp(S.skill + 0.055 + speedBonus * 0.03, 0, 1);
+  S.skill = clamp(S.skill + 0.035 + speedBonus * 0.02, 0, 1);
   const t = S.tiles[i];
   burst(px, py, t.hue, 18 + Math.min(S.combo, 12), 1 + S.combo * 0.03);
   popup(px, py - 10, "+" + pts, "#9df0c0", 22 + Math.min(S.combo, 12));
