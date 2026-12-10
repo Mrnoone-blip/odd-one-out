@@ -176,7 +176,7 @@ function newRound() {
     const t = {
       fam, hue: S.hue, scale: 1, gapRot: 0, spinDir: 1, spinSpeed,
       phase: 0, born: nowS + i * 0.018, polySides: fam === "tri" ? 3 : fam === "quad" ? 4 : 6,
-      wobble: rand(0, TAU),
+      wobble: (kind === "sync" || kind === "syncphase") ? 0 : rand(0, TAU),
     };
     if (isOdd) {
       if (kind === "hue") t.hue = (S.hue + sign * d.hueGap + 360) % 360;
@@ -464,7 +464,7 @@ function drawTitleAmbient(now) {
   // floating neon rings drifting - the channel's signature objects
   for (let i = 0; i < 5; i++) {
     const x = (0.15 + 0.18 * i + 0.03 * Math.sin(now * 0.4 + i * 2)) * S.w;
-    const y = (0.68 + 0.05 * Math.sin(now * 0.6 + i * 1.4)) * S.h;
+    const y = (0.78 + 0.05 * Math.sin(now * 0.6 + i * 1.4)) * S.h;
     const r = Math.min(S.w, S.h) * (0.03 + 0.012 * (i % 3));
     const hue = (S.hue + i * 50 + now * 12) % 360;
     drawRingGap(x, y, r, now * (0.4 + i * 0.13) * (i % 2 ? -1 : 1), hue, Math.max(2, r * 0.16), r * 0.9);
